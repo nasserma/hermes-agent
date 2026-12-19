@@ -35,6 +35,8 @@ The second command changes the number of saved output files per job. Use `hermes
 | `compression.max_attempts` | `3` | Maximum compression attempts in a cycle, from 1 to 10. |
 | `sessions.auto_archive_days` | `3` | Days of inactivity before hiding a chat when `sessions.auto_archive` is enabled. This does not delete it. |
 | `sessions.fts_optimize_notice` | `"advise"` | How to report search-index maintenance: `advise`, `require` or `off`. |
+| `sessions.remember_prompt` | `""` | Instruction the agent runs as a structured saving pass before `/reset remember` or `/new remember` discards the conversation. Empty means the built-in default instruction is used, so the option works without setup. Set it per profile to point the saving pass at the stores your workflow uses (memory, skills, knowledge bases). |
+| `sessions.remember_timeout_minutes` | `15` | Time limit for the saving turn of `/reset remember`. When the limit passes the turn stops and the session is not reset. |
 | `sessions.show_subagents` | `false` | Include delegated runs in supported session lists. Turn it on to investigate a worker's history. |
 
 ## Scheduled and delegated work
