@@ -322,6 +322,49 @@ class TestCompletionCheck:
         assert "sk1" not in runner._reset_remember_pending
         assert len(runner._post_delivery) == 1
 
+    def test_time_limit_watchdog_stops_an_over_limit_saving_turn(self):
+        """Rule 5: when the configured limit passes, the saving turn is stopped
+        and the reset does not run. The watchdog is a bounded task started when
+        the mark is recorded; its tick stops the turn once the limit elapses."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {
+            "title": None, "started": time.time() - 9999, "turn_id": None,
+        }
+        import asyncio
+        try:
+            asyncio.get_event_loop().run_until_complete(runner._reset_remember_watchdog_tick("sk1"))
+        except RuntimeError:
+            asyncio.new_event_loop().run_until_complete(runner._reset_remember_watchdog_tick("sk1"))
+        assert "sk1" not in runner._reset_remember_pending
+        assert runner._watchdog_stop_calls >= 1
+
+    def test_time_limit_watchdog_is_a_no_op_within_the_limit(self):
+        """A saving turn started now is within the default 15-minute limit; the
+        watchdog tick must not stop it."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {
+            "title": None, "started": time.time(), "turn_id": None,
+        }
+        import asyncio
+        try:
+            asyncio.get_event_loop().run_until_complete(runner._reset_remember_watchdog_tick("sk1"))
+        except RuntimeError:
+            asyncio.new_event_loop().run_until_complete(runner._reset_remember_watchdog_tick("sk1"))
+        assert "sk1" in runner._reset_remember_pending
+        assert runner._watchdog_stop_calls == 0
+
+    def test_watchdog_started_when_the_mark_is_recorded(self):
+        """Recording a mark schedules its watchdog; clearing it cancels the task."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {
+            "title": None, "started": time.time(), "turn_id": None,
+        }
+        runner._reset_remember_start_watchdog("sk1")
+        task = runner._reset_remember_watchdog_tasks.get("sk1")
+        assert task is not None
+        runner._reset_remember_clear_watchdog("sk1")
+        assert "sk1" not in runner._reset_remember_watchdog_tasks
+
     def test_completion_check_matches_by_metadata_not_arrival(self):
         """The mark matches by the event's metadata key, not by which event arrived."""
         runner = _make_runner()

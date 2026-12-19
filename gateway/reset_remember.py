@@ -17,6 +17,7 @@ report stays searchable after the reset (rule 15).
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Optional
 
@@ -86,6 +87,7 @@ class ResetRememberMixin:
         self._reset_remember_pending[session_key] = {
             "title": title or None, "started": time.time(), "turn_id": None,
         }
+        self._reset_remember_start_watchdog(session_key)  # rule 5: the limit is enforced while the turn runs
         await self._send_command_ack(source, t("gateway.reset.remember_queued"), "new")
         adapter = self._delivery_adapter_for(source)
         # Inject the saving turn through the synthetic-prompt path the goal and
@@ -131,9 +133,11 @@ class ResetRememberMixin:
                     return True, t("gateway.reset.remember_busy")
                 # Plain /reset during a saving turn: the mark is dropped (rule 11).
                 self._reset_remember_pending.pop(_quick_key, None)
+                self._reset_remember_clear_watchdog(_quick_key)
             elif cmd == "stop":
                 # Rule 9: /stop clears the mark on that exit path itself.
                 self._reset_remember_pending.pop(_quick_key, None)
+                self._reset_remember_clear_watchdog(_quick_key)
         return await super()._hm_busy_slash_or_photo(event, source, _quick_key)
 
     async def _handle_active_session_busy_message(self, event, session_key):
@@ -159,6 +163,7 @@ class ResetRememberMixin:
         if not remember:
             # Plain reset drops any pending mark (rule 11) and behaves as today.
             self._reset_remember_pending.pop(quick_key, None)
+            self._reset_remember_clear_watchdog(quick_key)
             return await super()._busy_new_command(event, quick_key, source)
         if self._reset_remember_pending.get(quick_key) is not None:
             return t("gateway.reset.remember_already_running")
@@ -180,6 +185,8 @@ class ResetRememberMixin:
             return None
         session_key = self._session_key_for_source(source) if source is not None else None
         mark = self._reset_remember_pending.pop(session_key, None) if session_key else None
+        if session_key:
+            self._reset_remember_clear_watchdog(session_key)
         if mark is None:
             return None
         failed = self._turn_failed() or self._turn_interrupted()
@@ -242,7 +249,9 @@ class ResetRememberMixin:
         """Clear the mark on an exit path that is not the post-turn hook: /stop,
         admission failure, lease timeout, interrupt (rule 9; review A finding 2:
         post-turn hooks alone cannot cover these)."""
-        return self._reset_remember_pending.pop(session_key, None) and t("gateway.reset.remember_not_finished")
+        reply = self._reset_remember_pending.pop(session_key, None) and t("gateway.reset.remember_not_finished")
+        self._reset_remember_clear_watchdog(session_key)
+        return reply
 
     def _reset_remember_handle_lease_timeout(self, session_key: str) -> Optional[str]:
         """Exit path 1: a turn refused by the turn lease (the saving turn never
@@ -267,6 +276,63 @@ class ResetRememberMixin:
     def _reset_remember_timeout_seconds() -> float:
         from hermes_cli.reset_remember import remember_timeout_seconds
         return remember_timeout_seconds()
+
+    # Watchdog tasks keyed by session key: a bounded task per pending mark that
+    # stops the saving turn once the configured limit elapses (rule 5). The
+    # task is created when the mark is recorded and cancelled when the mark is
+    # settled; it never outlives its mark.
+    _reset_remember_watchdog_tasks: dict = {}
+    _watchdog_stop_calls: int = 0
+
+    def _reset_remember_start_watchdog(self, session_key: str) -> None:
+        """Schedule the limit watchdog for a pending saving turn. Idempotent per
+        session key: an existing live task is kept."""
+        existing = self._reset_remember_watchdog_tasks.get(session_key)
+        if existing is not None and not existing.done():
+            return
+        limit = self._reset_remember_timeout_seconds()
+
+        async def _watchdog() -> None:
+            try:
+                await asyncio.sleep(limit)
+            except asyncio.CancelledError:
+                return
+            await self._reset_remember_watchdog_tick(session_key)
+
+        try:
+            task = asyncio.get_event_loop().create_task(_watchdog())
+        except RuntimeError:
+            return  # no running loop (partial construction in tests): the tick is still drivable
+        self._reset_remember_watchdog_tasks[session_key] = task
+
+    async def _reset_remember_watchdog_tick(self, session_key: str) -> None:
+        """One watchdog cycle: if the mark is still pending and its start is
+        older than the configured limit, stop the saving turn and clear the
+        mark; the reset does not run (rule 5). The stop reuses the runner's
+        established interrupt mechanism."""
+        mark = self._reset_remember_pending.get(session_key)
+        if mark is None:
+            return
+        limit = self._reset_remember_timeout_seconds()
+        if time.time() - mark.get("started", 0.0) <= limit:
+            return
+        self._watchdog_stop_calls += 1
+        self._reset_remember_pending.pop(session_key, None)
+        self._reset_remember_clear_watchdog(session_key)
+        try:
+            self._interrupt_running_turn(
+                session_key,
+                interrupt_reason="reset-remember time limit",
+                invalidation_reason="reset_remember_timeout",
+            )
+        except Exception:
+            pass  # a stop failure must not mask the mark clear (rule 9)
+
+    def _reset_remember_clear_watchdog(self, session_key: str) -> None:
+        """Cancel and forget the session's watchdog task, if any."""
+        task = self._reset_remember_watchdog_tasks.pop(session_key, None)
+        if task is not None and not task.done():
+            task.cancel()
 
 
 class _ResetRememberEvent:
