@@ -74,6 +74,10 @@ def _make_runner() -> ResetRememberMixin:
             self._route_stop_epoch = MagicMock(return_value=0)
             self._send_command_ack = AsyncMock(side_effect=lambda source, text, label: self._acks.append(text))
             self._enqueue_fifo = MagicMock(side_effect=lambda key, event, adapter: self._enqueued.append(event))
+            # The synthetic-prompt builder the goal path uses (gateway/run_goals.py);
+            # the mixin injects the saving turn through it (master plan task 3).
+            from gateway.run_goals import GatewayGoalsMixin
+            self._synthetic_prompt_event = staticmethod(GatewayGoalsMixin._synthetic_prompt_event)
             # _maybe_confirm_destructive_slash receives execute= as a callable; the mixin
             # passes self._reset_remember_confirm_execute(...) which is async and returns
             # the actual _execute() callable. The mock must await the outer call first.
@@ -148,6 +152,34 @@ class TestPendingMarkAndInjection:
         assert parse_remember_token("--remember my title") == (True, "my title")
         assert parse_remember_token("my --remember title") == (False, "my --remember title")
         assert parse_remember_token("REMEMBER title") == (True, "title")  # case-insensitive
+
+    @pytest.mark.asyncio
+    async def test_saving_turn_injected_via_synthetic_prompt_path(self):
+        """Master plan task 3: the saving turn is injected through the same
+        synthetic-prompt path the goal/heartbeat prompts use, so admission,
+        the internal flag and channel-pin behaviour match the established path."""
+        runner = _make_runner()
+        event = _make_event("remember")
+        await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert len(runner._enqueued) == 1
+        injected = runner._enqueued[0]
+        # Built by the synthetic-prompt path: an internal MessageEvent carrying
+        # the saving instruction, with the remember marker for completion.
+        assert injected.internal is True
+        assert injected.text
+        assert injected.metadata.get(REMEMBER_EVENT_METADATA) is True
+
+    @pytest.mark.asyncio
+    async def test_saving_turn_instruction_follows_config(self):
+        """Rule 4: the injected turn carries the configured instruction when
+        sessions.remember_prompt is set, else the built-in default."""
+        runner = _make_runner()
+        event = _make_event("remember")
+        with patch("hermes_cli.reset_remember._sessions_section",
+                   return_value={"remember_prompt": "Save the configured things."}):
+            await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert len(runner._enqueued) == 1
+        assert runner._enqueued[0].text == "Save the configured things."
 
 
 # ── Task 6: busy refusal and repeat request ────────────────────────────────

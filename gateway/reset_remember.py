@@ -88,9 +88,14 @@ class ResetRememberMixin:
         }
         await self._send_command_ack(source, t("gateway.reset.remember_queued"), "new")
         adapter = self._delivery_adapter_for(source)
-        event.metadata = dict(getattr(event, "metadata", None) or {})
-        event.metadata[REMEMBER_EVENT_METADATA] = True
-        self._enqueue_fifo(_quick_key, event, adapter)
+        # Inject the saving turn through the synthetic-prompt path the goal and
+        # heartbeat prompts use (master plan task 3), so admission, the internal
+        # flag and channel-pin behaviour match the established path. The marker
+        # rides on the event's metadata; completion matches by it (rule 7).
+        inject = self._synthetic_prompt_event(source, remember_instruction(), internal=True)
+        inject.metadata = dict(getattr(inject, "metadata", None) or {})
+        inject.metadata[REMEMBER_EVENT_METADATA] = True
+        self._enqueue_fifo(_quick_key, inject, adapter)
         return None  # the ack was sent; the saving turn's reply carries the report
 
     def _reset_remember_confirm_execute(self, event, source, _quick_key):
