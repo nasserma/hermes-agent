@@ -284,8 +284,10 @@ class GatewaySessionCommandsMixin:
     async def _fire_session_reset_hooks(self, source: SessionSource, session_key: str, old_sid,
                                         new_sid) -> None:
         """Session-boundary hooks: plugin finalize (off-loop + bounded — trace exports can block
-        arbitrarily), then session:end and session:reset."""
-        platform_value = source.platform.value if source.platform else ""
+        arbitrarily), then session:end and session:reset. ``source`` may be None (the
+        completion path of /reset remember has no live source; the chat is resolved
+        from the session key)."""
+        platform_value = source.platform.value if source and source.platform else ""
         with contextlib.suppress(Exception):
             # session_key: the reset runs unscoped (confirm button, main loop), so finalize enters the
             # OWNING profile's scope, like the old agent's cleanup above (#151672).
@@ -293,14 +295,20 @@ class GatewaySessionCommandsMixin:
                 session_id=old_sid, platform=platform_value, reason="new_session",
                 old_session_id=old_sid, new_session_id=new_sid, session_key=session_key)
             await self._deliver_session_end_messages(messages, source=source, session_key=session_key)
-        hook_payload = {"platform": platform_value, "user_id": source.user_id, "session_key": session_key}
+        hook_payload = {"platform": platform_value, "user_id": getattr(source, "user_id", None), "session_key": session_key}
         # Gateway event-hook registries resolve from the ambient profile home. /new can arrive on an
         # unscoped callback, so bind the owner of the session that ended: the key names it, like the
         # old agent's cleanup; a key with no named owner falls back to the source's routed profile.
         from gateway.run import _async_profile_runtime_scope
         store = getattr(self, "session_store", None)
         owner = store._profile_home_for_key(session_key) if store is not None else None
-        async with _async_profile_runtime_scope(owner) if owner else self._async_profile_scope_for_source(source):
+        if owner is not None:
+            scope = _async_profile_runtime_scope(owner)
+        elif source is not None:
+            scope = self._async_profile_scope_for_source(source)
+        else:
+            scope = contextlib.nullcontext()
+        async with scope:
             await self.hooks.emit("session:end", dict(hook_payload))
             await self.hooks.emit("session:reset", dict(hook_payload))
 
@@ -309,7 +317,7 @@ class GatewaySessionCommandsMixin:
         profile owning ``session_key`` (#151672), as the viewer-close /new path does."""
         await self._reset_session_off_loop(
             session_key=session_key, session_id=new_sid, reason="new_session",
-            platform=source.platform.value if source.platform else "",
+            platform=source.platform.value if source and source.platform else "",
             old_session_id=old_sid, new_session_id=new_sid)
 
     async def _handle_discard_command(self, event: MessageEvent) -> str:
@@ -334,17 +342,22 @@ class GatewaySessionCommandsMixin:
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
-        await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
+        return await self._reset_session(source, session_key, event.get_command_args().strip(),
+                                          arrival=getattr(event, '_relay_arrival', None))
+
+    async def _reset_session(self, source, session_key: str, title_arg: str,
+                             arrival: Optional[int] = None) -> str | EphemeralReply:
+        """The reset body, callable by both the command handler and the completion
+        path of /reset remember (master plan task 4). Takes the session key and
+        title directly; ``source`` is optional (None for the completion path,
+        which runs after the saving turn and may not have a live source object)."""
+        await self._hm_stop_owner_turn(session_key, arrival=arrival)
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently
         # drops all later messages. Idempotent, so the run's finally calling it again is harmless.
         self._release_running_agent_state(session_key)
         # Snapshot the old entry so on_session_finalize can report the expiring session id.
-        # Evict the running-agent slot now that the generation is bumped. The in-flight run's own guarded
-        # release (run_generation=old) will return False and leave its dead agent behind; clearing here
-        # keeps the slot from becoming a zombie that silently drops all later messages (#28686). Idempotent,
-        # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
         from agent.prepared_compaction import forget_for_agent, forget_saved
@@ -378,21 +391,20 @@ class GatewaySessionCommandsMixin:
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
         # profile's model, not the base config's.
         try:
-            session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
+            session_info = await asyncio.to_thread(self._reset_notice_session_info, source) if source else ""
         except Exception:
             session_info = ""
         if new_entry:
             default_header = t("gateway.reset.header_default")
         else:  # no existing session: create one
-            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
+            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True) if source else None
             default_header = t("gateway.reset.header_new")
-        header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
-        _title_arg = event.get_command_args().strip()
-        if _title_arg and self.persistence is not None and new_entry:
-            header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
+        header = (await asyncio.to_thread(self._telegram_topic_new_header, source) if source else None) or default_header
+        if title_arg and self.persistence is not None and new_entry:
+            header = await self._reset_titled_header(header, new_entry.session_id, title_arg)
         # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
         # the fresh session instead of switching back to the old one.
-        if await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
+        if source and await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
             try:
                 await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)
             except Exception:
@@ -408,7 +420,7 @@ class GatewaySessionCommandsMixin:
         body = f"{header}\n\n{session_info}" if session_info else header
         if paused_count:
             from gateway.session_authorities import active_authority
-            body += t("gateway.reset.paused_left", count=paused_count, discard=discard_command_for(source),
+            body += t("gateway.reset.paused_left", count=paused_count, discard=discard_command_for(source) if source else "",
                       session_id=active_authority(self).logical_owner(_old_sid))
         return EphemeralReply(f"{body}{_tip_line}")
 

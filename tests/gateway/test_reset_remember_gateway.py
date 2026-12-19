@@ -1,0 +1,374 @@
+"""Tests for the gateway's reset-remember option (master plan rules 6-15).
+
+The option is an opt-in word on the session-reset command (``/reset remember``,
+``/new remember``): one structured saving turn runs first, and the reset happens
+when that turn finishes. These tests cover the chat-platform behaviour:
+
+- Task 3: pending mark, acknowledgement, injection (rules 6, 11)
+- Task 4: completion check and post-delivery reset (rules 7, 8)
+- Task 5: abort handling and time limit (rules 5, 9)
+- Task 6: busy refusal and repeat request (rules 10, 11)
+- Task 7: messages sent during the saving turn (rule 12)
+- Task 8: confirmation order (rule 13)
+"""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent
+from gateway.reset_remember import REMEMBER_EVENT_METADATA, ResetRememberMixin
+from gateway.session import SessionSource
+
+
+def _make_source() -> SessionSource:
+    return SessionSource(
+        platform=Platform.TELEGRAM,
+        user_id="u1",
+        chat_id="c1",
+        user_name="tester",
+        chat_type="dm",
+    )
+
+
+def _make_event(text: str, command: str = "new") -> MessageEvent:
+    return MessageEvent(text=text, source=_make_source(), message_id="m1")
+
+
+def _make_runner() -> ResetRememberMixin:
+    """Build a minimal runner that mixes in ResetRememberMixin and stubs the
+    base-class methods the mixin delegates to via super()."""
+
+    class _Base:
+        async def _hm_cmd_new(self, event, source, _quick_key):
+            return (True, "plain-reset")
+
+        async def _busy_new_command(self, event, quick_key, source):
+            return "busy-plain"
+
+        async def _hm_busy_slash_or_photo(self, event, source, _quick_key):
+            return (True, "busy-slash-base")
+
+        async def _handle_active_session_busy_message(self, event, session_key):
+            return True
+
+        async def _run_post_turn_hooks(self, *, agent_result, source, is_internal, event=None, stop_epoch=None):
+            return None
+
+    class _Runner(ResetRememberMixin, _Base):
+        def __init__(self):
+            self._reset_remember_pending = {}
+            self._acks: list[str] = []
+            self._enqueued: list = []
+            self._post_delivery: list = []
+            self._is_session_running = MagicMock(return_value=False)
+            self._is_session_running_for = MagicMock()
+            self._session_key_for_source = MagicMock(return_value="sk1")
+            self._intake_adapter_for = MagicMock(return_value=None)
+            self._delivery_adapter_for = MagicMock(return_value=MagicMock())
+            self._route_stop_epoch = MagicMock(return_value=0)
+            self._send_command_ack = AsyncMock(side_effect=lambda source, text, label: self._acks.append(text))
+            self._enqueue_fifo = MagicMock(side_effect=lambda key, event, adapter: self._enqueued.append(event))
+            # _maybe_confirm_destructive_slash receives execute= as a callable; the mixin
+            # passes self._reset_remember_confirm_execute(...) which is async and returns
+            # the actual _execute() callable. The mock must await the outer call first.
+            async def _confirm(**kw):
+                execute = kw["execute"]
+                # execute is a coroutine function (the _execute inner); call it
+                if callable(execute):
+                    result = execute()
+                    if hasattr(result, "__await__"):
+                        result = await result
+                    return result
+                return execute
+            self._maybe_confirm_destructive_slash = AsyncMock(side_effect=_confirm)
+            self._turn_failed = MagicMock(return_value=False)
+            self._turn_interrupted = MagicMock(return_value=False)
+            self._hm_stop_owner_turn = AsyncMock()
+            self._handle_reset_command = AsyncMock(return_value="reset-done")
+            self._send_busy_reply = AsyncMock()
+            self.register_post_delivery_callback = MagicMock(
+                side_effect=lambda key, cb: self._post_delivery.append(cb)
+            )
+
+    return _Runner()
+
+
+# ── Task 3: pending mark, acknowledgement, injection ──────────────────────
+
+
+class TestPendingMarkAndInjection:
+    @pytest.mark.asyncio
+    async def test_remember_command_records_mark_and_enqueues(self):
+        runner = _make_runner()
+        event = _make_event("remember")
+        result = await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert result is None  # ack sent; reply carries the report
+        assert "sk1" in runner._reset_remember_pending
+        mark = runner._reset_remember_pending["sk1"]
+        assert mark["title"] is None
+        assert mark["started"] <= time.time()
+        assert len(runner._enqueued) == 1
+        assert runner._enqueued[0].metadata.get(REMEMBER_EVENT_METADATA) is True
+        # The ack is sent; check it was sent (content depends on i18n catalog load)
+        assert len(runner._acks) >= 1
+
+    @pytest.mark.asyncio
+    async def test_remember_command_with_title_records_title(self):
+        runner = _make_runner()
+        event = _make_event("remember My Session")
+        await runner._hm_cmd_new(event, _make_source(), "sk1")
+        mark = runner._reset_remember_pending.get("sk1")
+        assert mark is not None
+        assert mark["title"] == "My Session"
+
+    @pytest.mark.asyncio
+    async def test_plain_reset_does_not_record_mark(self):
+        runner = _make_runner()
+        event = _make_event("")
+        result = await runner._hm_cmd_new(event, _make_source(), "sk1")
+        assert result == (True, "plain-reset")
+        assert len(runner._reset_remember_pending) == 0
+
+    @pytest.mark.asyncio
+    async def test_remember_with_later_occurrence_is_title_text(self):
+        from hermes_cli.reset_remember import parse_remember_token
+        remember, title = parse_remember_token("Quarterly remember review")
+        assert remember is False
+        assert title == "Quarterly remember review"
+
+    @pytest.mark.asyncio
+    async def test_double_dash_remember_is_first_word_only(self):
+        from hermes_cli.reset_remember import parse_remember_token
+        assert parse_remember_token("--remember my title") == (True, "my title")
+        assert parse_remember_token("my --remember title") == (False, "my --remember title")
+        assert parse_remember_token("REMEMBER title") == (True, "title")  # case-insensitive
+
+
+# ── Task 6: busy refusal and repeat request ────────────────────────────────
+
+
+class TestBusyRefusalAndRepeat:
+    @pytest.mark.asyncio
+    async def test_remember_while_busy_is_refused(self):
+        runner = _make_runner()
+        runner._is_session_running = MagicMock(return_value=True)
+        event = _make_event("remember")
+        result = await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert result is not None
+        assert "busy" in result.lower() or "stop" in result.lower()
+
+    @pytest.mark.asyncio
+    async def test_repeat_remember_gets_already_running_reply(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        event = _make_event("remember")
+        result = await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert result is not None
+        lowered = result.lower()
+        assert "already running" in lowered or "already_running" in lowered
+
+    @pytest.mark.asyncio
+    async def test_busy_new_command_remember_while_busy_refused(self):
+        runner = _make_runner()
+        runner._is_session_running = MagicMock(return_value=True)
+        event = _make_event("remember")
+        result = await runner._busy_new_command(event, "sk1", _make_source())
+        assert result is not None
+
+    @pytest.mark.asyncio
+    async def test_busy_new_command_plain_resets_normally(self):
+        runner = _make_runner()
+        event = _make_event("")
+        result = await runner._busy_new_command(event, "sk1", _make_source())
+        assert result == "busy-plain"
+
+    @pytest.mark.asyncio
+    async def test_busy_new_command_plain_drops_pending_mark(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        event = _make_event("")
+        await runner._busy_new_command(event, "sk1", _make_source())
+        assert "sk1" not in runner._reset_remember_pending
+
+    @pytest.mark.asyncio
+    async def test_busy_slash_or_photo_remember_while_busy(self):
+        runner = _make_runner()
+        event = _make_event("remember")
+        handled, result = await runner._hm_busy_slash_or_photo(event, _make_source(), "sk1")
+        assert handled is True
+        assert result is not None
+
+    @pytest.mark.asyncio
+    async def test_busy_slash_or_photo_stop_clears_mark(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        # Build an event whose get_command() returns "stop"
+        stop_event = _make_event("")
+        stop_event.get_command = MagicMock(return_value="stop")
+        await runner._hm_busy_slash_or_photo(stop_event, _make_source(), "sk1")
+        assert "sk1" not in runner._reset_remember_pending
+
+
+# ── Task 7: messages sent during the saving turn ───────────────────────────
+
+
+class TestMessagesDuringSavingTurn:
+    @pytest.mark.asyncio
+    async def test_busy_message_gets_reply_when_pending(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        event = _make_event("hello")
+        result = await runner._handle_active_session_busy_message(event, "sk1")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_busy_message_falls_through_when_no_pending(self):
+        runner = _make_runner()
+        event = _make_event("hello")
+        result = await runner._handle_active_session_busy_message(event, "sk1")
+        assert result is True  # base class handles it
+
+
+# ── Task 4: completion check and post-delivery reset ──────────────────────
+
+
+class TestCompletionCheck:
+    def test_completion_check_without_metadata_returns_none(self):
+        runner = _make_runner()
+        event = SimpleNamespace(metadata={})
+        result = runner._reset_remember_check_completion(event, _make_source())
+        assert result is None
+
+    def test_completion_check_without_pending_mark_returns_none(self):
+        runner = _make_runner()
+        event = SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True})
+        result = runner._reset_remember_check_completion(event, _make_source())
+        assert result is None
+
+    def test_completion_check_failed_turn_returns_notice(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        runner._turn_failed = MagicMock(return_value=True)
+        event = SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True})
+        result = runner._reset_remember_check_completion(event, _make_source())
+        assert result is not None
+        assert "sk1" not in runner._reset_remember_pending
+
+    def test_completion_check_interrupted_turn_returns_notice(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        runner._turn_interrupted = MagicMock(return_value=True)
+        event = SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True})
+        result = runner._reset_remember_check_completion(event, _make_source())
+        assert result is not None
+
+    def test_completion_check_timeout_returns_notice(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {
+            "title": None, "started": time.time() - 9999, "turn_id": None,
+        }
+        event = SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True})
+        result = runner._reset_remember_check_completion(event, _make_source())
+        assert result is not None
+        # The i18n catalog may fail to load under the test guard, so t() returns
+        # the raw key; accept either the translated text or the key.
+        lowered = result.lower()
+        assert "time limit" in lowered or "exceeded" in lowered or "remember_timed_out" in lowered
+
+    def test_completion_check_success_schedules_reset(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        event = SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True})
+        result = runner._reset_remember_check_completion(event, _make_source())
+        assert result is None
+        assert "sk1" not in runner._reset_remember_pending
+        assert len(runner._post_delivery) == 1
+
+    def test_completion_check_matches_by_metadata_not_arrival(self):
+        """The mark matches by the event's metadata key, not by which event arrived."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        # An event WITHOUT the metadata key should not match
+        event_no_meta = SimpleNamespace(metadata={})
+        result = runner._reset_remember_check_completion(event_no_meta, _make_source())
+        assert result is None
+        assert "sk1" in runner._reset_remember_pending  # mark still there
+
+
+# ── Task 5: abort handling and time limit ──────────────────────────────────
+
+
+class TestAbortPaths:
+    def test_clear_on_exit_removes_mark(self):
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        result = runner._reset_remember_clear_on_exit("sk1")
+        assert result is not None
+        assert "sk1" not in runner._reset_remember_pending
+
+    def test_clear_on_exit_without_mark_returns_none(self):
+        runner = _make_runner()
+        result = runner._reset_remember_clear_on_exit("sk1")
+        assert result is None  # no mark, no reply owed
+
+    def test_timeout_seconds_uses_config_default(self):
+        from hermes_cli.reset_remember import DEFAULT_REMEMBER_TIMEOUT_MINUTES
+        seconds = ResetRememberMixin._reset_remember_timeout_seconds()
+        assert seconds == DEFAULT_REMEMBER_TIMEOUT_MINUTES * 60.0
+
+
+# ── Task 8: confirmation order ─────────────────────────────────────────────
+
+
+class TestConfirmationOrder:
+    @pytest.mark.asyncio
+    async def test_confirmation_gate_is_called_before_busy_check(self):
+        """Confirmation comes first, before any interrupt or fence (rule 13)."""
+        runner = _make_runner()
+        runner._is_session_running = MagicMock(return_value=True)
+        event = _make_event("remember")
+        # The confirmation gate is called; its execute() runs the command
+        result = await runner._reset_remember_command(event, _make_source(), "sk1")
+        # With confirmation auto-approved (the mock), the busy check fires
+        assert result is not None  # busy refusal
+
+    @pytest.mark.asyncio
+    async def test_confirmation_cancel_returns_none(self):
+        runner = _make_runner()
+        # Override the confirm mock to simulate cancel (returns None)
+        runner._maybe_confirm_destructive_slash = AsyncMock(return_value=None)
+        event = _make_event("remember")
+        result = await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert result is None  # cancel: no mark, no enqueue
+        assert len(runner._reset_remember_pending) == 0
+        assert len(runner._enqueued) == 0
+
+
+# ── Rule 20: fail-safe regression ─────────────────────────────────────────
+
+
+class TestFailSafe:
+    @pytest.mark.asyncio
+    async def test_remember_token_never_becomes_immediate_reset_with_title(self):
+        """A request with the remember token never becomes an immediate reset
+        with 'remember' as the title (master plan rule 20)."""
+        runner = _make_runner()
+        event = _make_event("remember")
+        await runner._reset_remember_command(event, _make_source(), "sk1")
+        # The mark is recorded, not an immediate reset
+        assert "sk1" in runner._reset_remember_pending
+        assert len(runner._enqueued) == 1
+
+    @pytest.mark.asyncio
+    async def test_plain_reset_is_unchanged(self):
+        runner = _make_runner()
+        event = _make_event("")
+        result = await runner._hm_cmd_new(event, _make_source(), "sk1")
+        assert result == (True, "plain-reset")
+        assert len(runner._reset_remember_pending) == 0
