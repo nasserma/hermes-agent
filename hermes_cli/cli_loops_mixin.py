@@ -283,8 +283,15 @@ class CLILoopsMixin:
     def _cmd_new(self, cmd_original: str):
         # Strip inline-skip tokens (now/--yes/-y) before deriving the title so
         # "/new now My Session" yields title="My Session". See _split_destructive_skip.
+        # The leading "remember"/"--remember" token is the reset-remember option:
+        # run one structured saving pass first, then reset when that turn ends
+        # (master plan rules 1, 16). Later occurrences are title text.
+        from hermes_cli.reset_remember import parse_remember_token
         _new_args, _ = self._split_destructive_skip(cmd_original)
-        title = _new_args.strip() or None
+        remember, title_args = parse_remember_token(_new_args)
+        title = title_args.strip() or None
+        if remember:
+            return self._cmd_new_remember(title, cmd_original)
         if self._confirm_destructive_slash(
             "new",
             "This starts a fresh session.\n"
@@ -293,6 +300,53 @@ class CLILoopsMixin:
         ) is None:
             return True  # confirmation cancelled — command handled, keep REPL alive
         self.new_session(title=title)
+
+    def _cmd_new_remember(self, title: str | None, cmd_original: str) -> bool:
+        """``/new remember``: queue the saving-pass instruction, reset when it ends.
+
+        Master plan rules 9 and 11 apply: a failed, interrupted or timed-out
+        saving turn clears the mark and reports that the reset did not run; a
+        plain ``/reset`` during the saving turn interrupts it and resets at once.
+        """
+        from cli import _cprint, _DIM, _RST
+        from hermes_cli.reset_remember import remember_instruction
+        if getattr(self, "_remember_pending", None) is not None:
+            _cprint(f"  {_DIM}{t('cli.session.remember_already_running')}{_RST}")
+            return True
+        if self._confirm_destructive_slash(
+            "new",
+            "This starts a fresh session after a saving pass.\n"
+            "The current conversation history will be discarded.",
+            cmd_original=cmd_original,
+        ) is None:
+            return True  # confirmation cancelled — command handled, keep REPL alive
+        self._remember_pending = {"title": title, "started": time.time()}
+        self._pending_input.put(AutomaticPrompt(remember_instruction()))
+        _cprint(f"  {_DIM}{t('cli.session.remember_queued')}{_RST}")
+        return True
+
+    def _maybe_complete_remember_after_turn(self) -> None:
+        """Post-turn hook: finish a pending ``/new remember`` saving pass.
+
+        The saving turn is an ordinary queued turn; when it ends without error
+        the reset runs (master plan rule 16). On a failed, interrupted or
+        timed-out turn the mark is cleared and the owner is told the reset did
+        not run, naming plain ``/reset`` and ``/new remember`` (rules 9, 11).
+        """
+        mark = getattr(self, "_remember_pending", None)
+        if mark is None:
+            return
+        self._remember_pending = None
+        from cli import _cprint, _DIM, _RST
+        from hermes_cli.reset_remember import remember_timeout_seconds
+        if getattr(self, "_last_turn_interrupted", False) or getattr(self, "_last_turn_failed", False):
+            _cprint(f"  {_DIM}{t('cli.session.remember_not_finished')}{_RST}")
+            return
+        deadline = mark["started"] + remember_timeout_seconds()
+        if time.time() > deadline:
+            _cprint(f"  {_DIM}{t('cli.session.remember_timed_out')}{_RST}")
+            return
+        self.new_session(title=mark.get("title"))
 
     def _record_model_friction(self, signal: str, turns: int = 1) -> None:
         # The TUI slash worker's shadow CLI has no metrics surface: tui_gateway counts what it executes.

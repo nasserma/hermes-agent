@@ -2254,6 +2254,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Seconds before a local session with no viewer is ended (resumable) once its turn settles; 0 = never; after a
         # restart also >= 6h idle. Unset: dashboard.ws_orphan_reap_grace_s: 0 / startup_orphan_sweep: false opt out.
         "orphan_end_grace_s": 300.0,
+        # Instruction the agent runs as a structured saving pass before `/reset remember` /
+        # `/new remember` discards the conversation. Empty string = use the built-in default
+        # (see hermes_cli/reset_remember.py). The text is owner-configured per profile; nothing a
+        # chat user writes reaches it.
+        "remember_prompt": "",
+        # Time limit (minutes) for the saving turn of `/reset remember`. When the limit passes the
+        # turn is stopped and the reset does not run. Default 15; the owner may change it.
+        "remember_timeout_minutes": 15,
     },
     "onboarding": {
         "seen": {},
