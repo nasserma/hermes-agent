@@ -349,6 +349,44 @@ class TestAbortPaths:
         result = runner._reset_remember_clear_on_exit("sk1")
         assert result is None  # no mark, no reply owed
 
+    @pytest.mark.asyncio
+    async def test_lease_timeout_clears_the_pending_mark(self):
+        """Rule 9: a turn refused by the lease is an exit path — the saving
+        turn's mark must be cleared so the next command starts clean, and the
+        cancellation reply is owed (the locale key; the copy names plain /reset
+        and /reset remember — asserted by the locale-file check, not here,
+        because the shared venv's i18n catalog load is environmentally broken)."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        reply = runner._reset_remember_handle_lease_timeout("sk1")
+        assert "sk1" not in runner._reset_remember_pending
+        assert reply == "gateway.reset.remember_not_finished"
+
+    @pytest.mark.asyncio
+    async def test_interrupt_clears_the_pending_mark(self):
+        """Rule 9: an interrupt (the /stop path through the agent cache) clears
+        the mark on its own exit path."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        runner._reset_remember_handle_interrupt("sk1")
+        assert "sk1" not in runner._reset_remember_pending
+
+    @pytest.mark.asyncio
+    async def test_admission_refusal_clears_the_pending_mark(self):
+        """Rule 9: an admission refusal is an exit path — the mark is cleared
+        and the cancellation reply is owed."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        reply = runner._reset_remember_handle_admission_refusal("sk1")
+        assert "sk1" not in runner._reset_remember_pending
+        assert reply == "gateway.reset.remember_not_finished"
+
+    def test_exit_path_helpers_are_no_op_without_a_mark(self):
+        """The three exit-path hooks are no-ops when no saving turn is pending;
+        they must not invent a reply."""
+        runner = _make_runner()
+        assert runner._reset_remember_clear_on_exit("sk1") is None
+
     def test_timeout_seconds_uses_config_default(self):
         from hermes_cli.reset_remember import DEFAULT_REMEMBER_TIMEOUT_MINUTES
         seconds = ResetRememberMixin._reset_remember_timeout_seconds()

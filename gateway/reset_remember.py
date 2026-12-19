@@ -244,6 +244,23 @@ class ResetRememberMixin:
         post-turn hooks alone cannot cover these)."""
         return self._reset_remember_pending.pop(session_key, None) and t("gateway.reset.remember_not_finished")
 
+    def _reset_remember_handle_lease_timeout(self, session_key: str) -> Optional[str]:
+        """Exit path 1: a turn refused by the turn lease (the saving turn never
+        started, or its successor was refused). Clears the mark and returns the
+        cancellation reply when a mark existed."""
+        return self._reset_remember_clear_on_exit(session_key)
+
+    def _reset_remember_handle_interrupt(self, session_key: str) -> Optional[str]:
+        """Exit path 2: an interrupt of the running turn (the /stop path through
+        the agent cache). Clears the mark; the caller sends the reply (the /stop
+        handler already owns its own acknowledgement)."""
+        return self._reset_remember_clear_on_exit(session_key)
+
+    def _reset_remember_handle_admission_refusal(self, session_key: str) -> Optional[str]:
+        """Exit path 3: an admission refusal of the saved session's turn. Clears
+        the mark and returns the cancellation reply when a mark existed."""
+        return self._reset_remember_clear_on_exit(session_key)
+
     # ── Time limit (rule 5) ───────────────────────────────────────────────
 
     @staticmethod
