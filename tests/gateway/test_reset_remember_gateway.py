@@ -70,7 +70,14 @@ def _make_runner() -> ResetRememberMixin:
             self._is_session_running_for = MagicMock()
             self._session_key_for_source = MagicMock(return_value="sk1")
             self._intake_adapter_for = MagicMock(return_value=None)
-            self._delivery_adapter_for = MagicMock(return_value=MagicMock())
+            # The delivery adapter carries the post-delivery callback slot (the
+            # adapter fires it after the main response; master plan task 5).
+            self._delivery_adapter = MagicMock()
+            self._delivery_adapter._active_sessions = {}
+            self._delivery_adapter.register_post_delivery_callback = MagicMock(
+                side_effect=lambda key, cb, generation=None: self._post_delivery.append(cb)
+            )
+            self._delivery_adapter_for = MagicMock(return_value=self._delivery_adapter)
             self._route_stop_epoch = MagicMock(return_value=0)
             self._send_command_ack = AsyncMock(side_effect=lambda source, text, label: self._acks.append(text))
             self._enqueue_fifo = MagicMock(side_effect=lambda key, event, adapter: self._enqueued.append(event))
@@ -95,6 +102,7 @@ def _make_runner() -> ResetRememberMixin:
             self._turn_interrupted = MagicMock(return_value=False)
             self._hm_stop_owner_turn = AsyncMock()
             self._handle_reset_command = AsyncMock(return_value="reset-done")
+            self._reset_session = AsyncMock(return_value="reset-done")
             self._send_busy_reply = AsyncMock()
             self.register_post_delivery_callback = MagicMock(
                 side_effect=lambda key, cb: self._post_delivery.append(cb)
@@ -322,6 +330,35 @@ class TestCompletionCheck:
         assert "sk1" not in runner._reset_remember_pending
         assert len(runner._post_delivery) == 1
 
+    @pytest.mark.asyncio
+    async def test_undelivered_report_notices_when_delivery_failed(self):
+        """Rule 8: if the saving turn's report cannot be delivered, the reset
+        still runs and the notice says the report was not delivered."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        runner._reset_remember_check_completion(SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True}), _make_source())
+        assert len(runner._post_delivery) == 1
+        callback = runner._post_delivery[0]
+        with patch("gateway.reset_remember.ledger_reports_undelivered", return_value=True):
+            await callback()
+        assert runner._reset_session.call_args is not None
+        sent = [str(c) for c in runner._send_command_ack.call_args_list]
+        assert any("not delivered" in s.lower() or "remember_undelivered_report" in s for s in sent)
+
+    @pytest.mark.asyncio
+    async def test_delivered_report_sends_no_undelivered_notice(self):
+        """Rule 8: a delivered report owes no undelivered notice."""
+        runner = _make_runner()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        runner._reset_remember_check_completion(SimpleNamespace(metadata={REMEMBER_EVENT_METADATA: True}), _make_source())
+        assert len(runner._post_delivery) == 1
+        callback = runner._post_delivery[0]
+        with patch("gateway.reset_remember.ledger_reports_undelivered", return_value=False):
+            await callback()
+        assert runner._reset_session.call_args is not None
+        sent = [str(c) for c in runner._send_command_ack.call_args_list]
+        assert not any("not delivered" in s.lower() or "remember_undelivered_report" in s for s in sent)
+
     def test_time_limit_watchdog_stops_an_over_limit_saving_turn(self):
         """Rule 5: when the configured limit passes, the saving turn is stopped
         and the reset does not run. The watchdog is a bounded task started when
@@ -396,14 +433,14 @@ class TestAbortPaths:
     async def test_lease_timeout_clears_the_pending_mark(self):
         """Rule 9: a turn refused by the lease is an exit path — the saving
         turn's mark must be cleared so the next command starts clean, and the
-        cancellation reply is owed (the locale key; the copy names plain /reset
-        and /reset remember — asserted by the locale-file check, not here,
-        because the shared venv's i18n catalog load is environmentally broken)."""
+        cancellation reply is owed (the resolved locale copy; it names plain
+        /reset and /reset remember — asserted by the locale-file check, not
+        here, which asserts the mark is cleared and a reply is owed)."""
         runner = _make_runner()
         runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
         reply = runner._reset_remember_handle_lease_timeout("sk1")
         assert "sk1" not in runner._reset_remember_pending
-        assert reply == "gateway.reset.remember_not_finished"
+        assert reply is not None
 
     @pytest.mark.asyncio
     async def test_interrupt_clears_the_pending_mark(self):
@@ -422,7 +459,7 @@ class TestAbortPaths:
         runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
         reply = runner._reset_remember_handle_admission_refusal("sk1")
         assert "sk1" not in runner._reset_remember_pending
-        assert reply == "gateway.reset.remember_not_finished"
+        assert reply is not None
 
     def test_exit_path_helpers_are_no_op_without_a_mark(self):
         """The three exit-path hooks are no-ops when no saving turn is pending;

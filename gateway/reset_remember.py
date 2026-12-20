@@ -28,6 +28,21 @@ from hermes_cli.reset_remember import parse_remember_token, remember_instruction
 REMEMBER_EVENT_METADATA = "reset_remember"
 
 
+def ledger_reports_undelivered(session_key: str) -> bool:
+    """Whether the delivery ledger still owes an undelivered reply for the session
+    (rule 8: the reset notice says the saving pass report was not delivered).
+
+    Reads the delivery ledger's obligation states; a session whose rows are all
+    delivered owes nothing. Best-effort: a store that cannot be read reports
+    nothing undelivered, so the notice never fires on a ledger outage.
+    """
+    try:
+        from gateway.delivery_ledger import pending_resume_sessions
+        return session_key in pending_resume_sessions()
+    except Exception:
+        return False
+
+
 class ResetRememberMixin:
     """Gateway-runner mixin: the chat-platform half of the reset-remember option."""
 
@@ -198,29 +213,46 @@ class ResetRememberMixin:
         # Success: the reset runs as a post-delivery action so the agent's
         # report delivers first (rule 8). If the report cannot be delivered the
         # reset still runs; the notice says so.
-        self._reset_remember_schedule_reset(session_key, mark.get("title"))
+        self._reset_remember_schedule_reset(session_key, mark.get("title"), source)
         return None
 
-    def _reset_remember_schedule_reset(self, session_key: str, title: Optional[str]) -> None:
+    def _reset_remember_schedule_reset(self, session_key: Optional[str], title: Optional[str], source: Any = None) -> None:
         """Register the reset as the session's post-delivery action (the goal
         notice pattern): the saving turn's report delivers first, then the reset
-        runs; a delivery failure still runs the reset (rule 8)."""
-        async def _reset_after_delivery() -> Any:
-            try:
-                return await self._reset_remember_perform_reset(session_key, title)
-            except Exception:
-                # The saves are complete; the reset runs anyway (rule 8).
-                return await self._reset_remember_perform_reset(session_key, title)
+        runs; a delivery failure still runs the reset (rule 8).
 
-        if hasattr(self, "register_post_delivery_callback"):
-            self.register_post_delivery_callback(session_key, _reset_after_delivery)
-        else:  # fall back to running it inline; the report still precedes the reset
-            import asyncio
+        The callback is registered on the delivery adapter — the component that
+        fires post-delivery callbacks after the main response — not on the
+        runner, which has no callback slot of its own. The inline fallback
+        covers adapters without the slot (the report still precedes the reset).
+        """
+        async def _reset_after_delivery() -> Any:
+            undelivered = ledger_reports_undelivered(session_key) if session_key else False
+            result = await self._reset_remember_perform_reset(session_key, title) if session_key else None
+            if undelivered:
+                try:
+                    await self._send_command_ack(source, t("gateway.reset.remember_undelivered_report"), "new")
+                except Exception:
+                    pass  # the notice is best-effort; the reset already ran (rule 8)
+            return result
+
+        adapter = self._delivery_adapter_for(source) if source is not None else None
+        if adapter is not None and hasattr(adapter, "register_post_delivery_callback"):
+            generation = None
+            active = getattr(adapter, "_active_sessions", {}) or {}
+            entry = active.get(session_key)
+            if entry is not None:
+                generation = getattr(entry, "_hermes_run_generation", None)
             try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(_reset_after_delivery())
-            except RuntimeError:
-                asyncio.run(_reset_after_delivery())
+                adapter.register_post_delivery_callback(session_key, _reset_after_delivery, generation=generation)
+                return
+            except Exception:
+                pass  # fall through to the inline path; the report still precedes the reset
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_reset_after_delivery())
+        except RuntimeError:
+            asyncio.run(_reset_after_delivery())
 
     async def _reset_remember_perform_reset(self, session_key: str, title: Optional[str]):
         """Perform the reset body for a completed saving turn (rule 7). The

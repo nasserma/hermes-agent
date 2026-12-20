@@ -361,6 +361,7 @@ gateway:
     remember_not_finished: "◆ The saving turn did not finish. The session was not reset. Use /reset to reset at once, or /reset remember to try again."
     remember_timed_out: "◆ The saving turn exceeded its time limit. The session was not reset. Use /reset to reset at once, or /reset remember to try again."
     remember_during_saving: "◆ A saving pass is running; this message will not be processed. Send it again after the reset."
+    remember_undelivered_report: "◆ The session was reset; the saving pass report was not delivered, but the saves are saved and searchable."
   restart:
     in_progress: "⏳ Gateway restart already in progress..."
     restarting: "♻ Restarting gateway. If you aren't notified within 60 seconds, restart from the console with `hermes gateway restart`."
