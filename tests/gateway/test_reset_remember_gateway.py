@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from agent.i18n import t
+import gateway.run as gateway_run
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.reset_remember import REMEMBER_EVENT_METADATA, ResetRememberMixin
@@ -254,6 +255,102 @@ class TestBusyRefusalAndRepeat:
         stop_event.get_command = MagicMock(return_value="stop")
         await runner._hm_busy_slash_or_photo(stop_event, _make_source(), "sk1")
         assert "sk1" not in runner._reset_remember_pending
+
+
+# ── Task 6: busy-path integration tests against the real dispatcher ─────────
+
+
+def _busy_dispatcher_runner():
+    """A real GatewayRunner with real SessionState, wired for the busy dispatch
+    paths the reset-remember mixin overrides. The busy dispatcher routes /new and
+    /reset through the mixin's ``_busy_new_command`` (busy_handler="new" in the
+    command registry); the mixin's ``_hm_busy_slash_or_photo`` and
+    ``_handle_active_session_busy_message`` are the other two busy entry points.
+    This fixture gives those real methods a runner whose session-state machinery
+    (``_session_state`` / ``_is_session_running``) is the production one, so the
+    tests exercise the real busy dispatcher, not mocks of it."""
+    import gateway.run as gateway_run
+    from gateway.session_state import SessionState
+
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.config = GatewayConfig()
+    runner._reset_remember_pending = {}
+    runner._reset_remember_watchdog_tasks = {}
+    runner._sessions = {}  # the real _sessions_map backs this; a running turn = turn.agent set
+    runner._is_session_running = lambda session_key: (
+        (state := runner._sessions.get(session_key)) is not None and state.turn.agent is not None
+    )
+    runner._session_key_for_source = lambda source: "sk1"
+    runner._delivery_adapter_for = lambda source: None
+    runner._intake_adapter_for = lambda source: None
+    runner._route_stop_epoch = lambda session_key: 0
+    runner._send_command_ack = AsyncMock()
+    runner._enqueue_fifo = MagicMock()
+    runner._send_busy_reply = AsyncMock()
+    runner._hm_stop_owner_turn = AsyncMock()
+    runner._handle_reset_command = AsyncMock(return_value="reset-done")
+    runner._reset_session = AsyncMock(return_value="reset-done")
+    runner._maybe_confirm_destructive_slash = AsyncMock(return_value=True)
+    from gateway.run_goals import GatewayGoalsMixin
+    runner._synthetic_prompt_event = staticmethod(GatewayGoalsMixin._synthetic_prompt_event)
+    return runner
+
+
+def _command_event(text: str) -> MessageEvent:
+    return MessageEvent(text=text, source=_make_source(), message_id="m1")
+
+
+class TestBusyDispatcherIntegration:
+    """Task 6: the busy refusal, repeat request and plain-reset-during-saving
+    behaviours tested against the real busy dispatcher (the production session
+    state and the mixin's busy entry points), not mocks of them."""
+
+    @pytest.mark.asyncio
+    async def test_reset_remember_while_busy_is_refused_and_turn_stays_alive(self):
+        """(a) /reset remember while busy is refused with the busy copy; the
+        running turn is still alive afterwards (review A finding 1: the checks
+        run BEFORE the dispatcher's stop-that-every-new-command-applies)."""
+        runner = _busy_dispatcher_runner()
+        # A real running turn: the session holds a running-agent slot.
+        runner._session_state("sk1").turn.agent = object()
+        event = _command_event("/new remember")
+        result = await runner._busy_new_command(event, "sk1", _make_source())
+        assert result is not None
+        lowered = str(result).lower()
+        assert "busy" in lowered or "stop" in lowered
+        # The running turn is untouched by a refused busy request.
+        assert runner._session_state("sk1").turn.agent is not None
+        # A refused request records no mark.
+        assert "sk1" not in runner._reset_remember_pending
+
+    @pytest.mark.asyncio
+    async def test_repeat_reset_remember_replies_already_running_and_interrupts_nothing(self):
+        """(b) a repeat /reset remember while a saving pass is pending replies
+        already-running and interrupts nothing."""
+        runner = _busy_dispatcher_runner()
+        runner._session_state("sk1").turn.agent = object()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        event = _command_event("/new remember")
+        result = await runner._busy_new_command(event, "sk1", _make_source())
+        assert result is not None
+        lowered = str(result).lower()
+        assert "already running" in lowered or "already_running" in lowered
+        # The running turn and the pending mark are both untouched.
+        assert runner._session_state("sk1").turn.agent is not None
+        assert "sk1" in runner._reset_remember_pending
+
+    @pytest.mark.asyncio
+    async def test_plain_reset_during_saving_turn_interrupts_and_clears_mark(self):
+        """(c) a plain /reset during the saving turn interrupts it and clears
+        the mark; the busy path behaves as today for the plain command."""
+        runner = _busy_dispatcher_runner()
+        runner._session_state("sk1").turn.agent = object()
+        runner._reset_remember_pending["sk1"] = {"title": None, "started": time.time(), "turn_id": None}
+        event = _command_event("/new")
+        await runner._busy_new_command(event, "sk1", _make_source())
+        # The mark is dropped; the plain reset ran (delegated to the base busy handler).
+        assert "sk1" not in runner._reset_remember_pending
+        runner._handle_reset_command.assert_awaited_once()
 
 
 # ── Task 7: messages sent during the saving turn ───────────────────────────

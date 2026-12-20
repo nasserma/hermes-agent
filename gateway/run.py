@@ -3075,8 +3075,8 @@ from gateway.run_runtime_init import GatewayRuntimeInitMixin
 class GatewayRunner(
     GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, GatewaySlashCommandsMixin,
     GatewayVoiceMixin, GatewayAdapterLifecycleMixin, GatewayTopicThreadsMixin, GatewayTurnMixin,
-    GatewayShutdownMixin, GatewayBusySessionMixin, GatewayConfigLoadersMixin, GatewayStartupMixin,
-    GatewaySessionWatchersMixin, GatewayNotificationsMixin, ResetRememberMixin,
+    GatewayShutdownMixin, ResetRememberMixin, GatewayBusySessionMixin, GatewayConfigLoadersMixin,
+    GatewayStartupMixin, GatewaySessionWatchersMixin, GatewayNotificationsMixin,
     GatewayInboundMixin, GatewayGoalsMixin,
     GatewayAgentCacheMixin, GatewayRuntimeInitMixin, GatewayProfileReconcileMixin, GatewayPluginRewireMixin):
     """Main gateway controller: manages adapter lifecycles, routes messages to/from the agent."""
