@@ -25,7 +25,7 @@ import gateway.run as gateway_run
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.reset_remember import REMEMBER_EVENT_METADATA, ResetRememberMixin
-from gateway.session import SessionSource
+from gateway.session import SessionEntry, SessionSource
 
 
 def _make_source() -> SessionSource:
@@ -596,6 +596,76 @@ class TestConfirmationOrder:
         assert result is None  # cancel: no mark, no enqueue
         assert len(runner._reset_remember_pending) == 0
         assert len(runner._enqueued) == 0
+
+    @pytest.mark.asyncio
+    async def test_confirmation_off_runs_the_saving_pass_without_a_mark_gate(self):
+        """With approvals.destructive_slash_confirm off the gate runs execute()
+        immediately (today's behaviour for the plain command; rule 13): one
+        confirmation covers the turn and the reset, so a single approved request
+        records the mark and enqueues exactly one saving turn."""
+        runner = _make_runner()
+        runner._maybe_confirm_destructive_slash = AsyncMock(side_effect=lambda **kw: kw["execute"]())
+        event = _make_event("remember")
+        await runner._reset_remember_command(event, _make_source(), "sk1")
+        assert "sk1" in runner._reset_remember_pending
+        assert len(runner._enqueued) == 1
+
+    @pytest.mark.asyncio
+    async def test_confirmation_on_real_gate_cancel_leaves_turn_and_queued_input_untouched(self):
+        """The real destructive-slash gate, driven end to end through the text
+        fallback: confirmation comes first; a cancel leaves the running turn and
+        queued input untouched (rule 13; review A finding 5, review B finding 7)."""
+        from approval import slash_confirm as sc
+        from gateway.run import GatewayRunner
+
+        runner = object.__new__(GatewayRunner)
+        runner.config = GatewayConfig()
+        runner._reset_remember_pending = {}
+        runner._reset_remember_watchdog_tasks = {}
+        runner._sessions = {}
+        from datetime import datetime as _dt
+        session_entry = SessionEntry(
+            session_key="sk1", session_id="s1", created_at=_dt.now(), updated_at=_dt.now(),
+            platform=Platform.TELEGRAM, chat_type="dm",
+        )
+        runner.session_store = MagicMock()
+        runner.session_store.get_or_create_session = MagicMock(return_value=session_entry)
+        running = object()  # a stand-in for the running turn; cancel must not touch it
+        runner._sessions = {"sk1": SimpleNamespace(turn=SimpleNamespace(agent=running))}
+        runner._is_session_running = lambda session_key: (
+            (st := runner._sessions.get(session_key)) is not None
+            and getattr(st.turn, "agent", None) is not None
+        )
+        runner._session_key_for_source = lambda src: "sk1"
+        runner._delivery_adapter_for = lambda src: None
+        runner._intake_adapter_for = lambda src: None
+        runner._route_stop_epoch = lambda session_key: 0
+        runner._send_command_ack = AsyncMock()
+        enqueued: list = []
+        runner._enqueue_fifo = MagicMock(side_effect=lambda key, event, adapter: enqueued.append(event))
+        queued = ["queued message"]
+        runner._send_busy_reply = AsyncMock()
+        runner._hm_stop_owner_turn = AsyncMock()
+        runner._handle_reset_command = AsyncMock(return_value="reset-done")
+        runner._reset_session = AsyncMock(return_value="reset-done")
+        runner._thread_metadata_for_source = lambda *a, **kw: None
+        runner._reply_anchor_for_event = lambda event: None
+        runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": True}}
+        from gateway.run_goals import GatewayGoalsMixin
+        runner._synthetic_prompt_event = staticmethod(GatewayGoalsMixin._synthetic_prompt_event)
+        sc.clear("sk1")
+
+        await runner._reset_remember_command(_make_event("remember"), _make_source(), "sk1")
+        pending = sc.get_pending("sk1")
+        assert pending is not None
+        # One confirmation covers the turn and the reset: a single approve runs
+        # the saving pass; cancel leaves the running turn and queued input alone.
+        assert await sc.resolve("sk1", pending["confirm_id"], "cancel") is not None
+        assert runner._sessions["sk1"].turn.agent is running
+        assert queued == ["queued message"]
+        assert "sk1" not in runner._reset_remember_pending
+        assert len(enqueued) == 0
+        sc.clear("sk1")
 
 
 # ── Rule 20: fail-safe regression ─────────────────────────────────────────
