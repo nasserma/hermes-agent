@@ -684,6 +684,19 @@ class TestFailSafe:
         assert len(runner._enqueued) == 1
 
     @pytest.mark.asyncio
+    async def test_new_remember_through_the_chat_command_path_never_becomes_titled_reset(self):
+        """Rule 20 through the full chat command path: a ``/new remember`` message
+        reaches the mixin's command entry, records the pending mark, and does not
+        run the plain reset; the mark carries no 'remember' title."""
+        runner = _make_runner()
+        event = _make_event("/new remember")
+        await runner._hm_cmd_new(event, _make_source(), "sk1")
+        assert "sk1" in runner._reset_remember_pending
+        mark = runner._reset_remember_pending["sk1"]
+        assert mark.get("title") in (None, "")
+        assert len(runner._enqueued) == 1
+
+    @pytest.mark.asyncio
     async def test_plain_reset_is_unchanged(self):
         runner = _make_runner()
         event = _make_event("")
