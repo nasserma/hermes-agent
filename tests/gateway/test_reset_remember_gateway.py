@@ -604,7 +604,12 @@ class TestConfirmationOrder:
         confirmation covers the turn and the reset, so a single approved request
         records the mark and enqueues exactly one saving turn."""
         runner = _make_runner()
-        runner._maybe_confirm_destructive_slash = AsyncMock(side_effect=lambda **kw: kw["execute"]())
+        # The real gate awaits execute() when the gate is off; the mock must
+        # match that contract (returning the coroutine object would leave the
+        # saving pass unawaited).
+        async def _gate_off(**kw):
+            return await kw["execute"]()
+        runner._maybe_confirm_destructive_slash = _gate_off  # ty: ignore[missing-attribute]
         event = _make_event("remember")
         await runner._reset_remember_command(event, _make_source(), "sk1")
         assert "sk1" in runner._reset_remember_pending

@@ -66,7 +66,16 @@ class ResetRememberMixin:
 
     async def _reset_remember_command(self, event, source, _quick_key):
         """/reset remember on a chat platform: acknowledge, mark, inject the
-        saving turn; the reset runs when that turn finishes (rules 6-9)."""
+        saving turn; the reset runs when that turn finishes (rules 6-9).
+
+        The confirmation gate owns the full confirm-or-run decision: it runs
+        ``execute()`` immediately when the gate is off, runs it via the button
+        callback when the user confirms, and returns the cancellation message
+        when the user cancels. Returning the gate's result directly avoids the
+        double execution that a ``confirmed is None`` check + fall-through would
+        cause (the gate already ran ``execute`` in the off and text-fallback
+        paths).
+        """
         from gateway.session_ingress_burst import fence_held_burst
         if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]
             fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]
@@ -78,14 +87,11 @@ class ResetRememberMixin:
         # Rule 13: confirmation comes first, before any interrupt or fence; one
         # confirmation covers the turn and the reset. Cancel leaves the running
         # turn and queued input untouched.
-        confirmed = await self._maybe_confirm_destructive_slash(
+        return await self._maybe_confirm_destructive_slash(
             event=event, command="new", title="/new",
             detail=t("gateway.confirm.detail_new"),
             execute=self._reset_remember_confirm_execute(event, source, _quick_key),
         )
-        if confirmed is None:
-            return None
-        return await self._reset_remember_after_confirmation(event, source, _quick_key)
 
     async def _reset_remember_after_confirmation(self, event, source, _quick_key):
         """The post-confirmation body: refusal when busy, then the mark, the
@@ -365,23 +371,3 @@ class ResetRememberMixin:
         task = self._reset_remember_watchdog_tasks.pop(session_key, None)
         if task is not None and not task.done():
             task.cancel()
-
-
-class _ResetRememberEvent:
-    """A minimal event stand-in carrying the session key and title for the
-    reset body when it is reached from the completion path rather than a
-    command event."""
-
-    def __init__(self, session_key: str, title: Optional[str]):
-        self._session_key = session_key
-        self._title = title or ""
-
-    def get_command_args(self) -> str:
-        return self._title
-
-    @property
-    def source(self):
-        return None
-
-    def accept_interrupt(self) -> None:
-        return None
