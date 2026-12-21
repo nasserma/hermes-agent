@@ -19,6 +19,14 @@ from hermes_cli.reset_remember import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolated_hermes_home(tmp_path, monkeypatch):
+    """HermesCLI construction reads real home state (interrupted-pull recovery,
+    config stamps); isolate every test in this file like the sibling hermes_cli
+    tests do."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+
 # ── Rule 1/2: the leading-word parse rule ────────────────────────────────
 
 @pytest.mark.parametrize("args,expected", [
@@ -49,7 +57,7 @@ def test_parse_remember_token_none_args():
 # ── Rule 4: the built-in default instruction ─────────────────────────────
 
 def test_default_instruction_used_when_config_empty(monkeypatch):
-    monkeypatch.setattr("hermes_cli.reset_remember._sessions_section", lambda: {})
+    monkeypatch.setattr("hermes_cli.reset_remember._sessions_section", dict)
     assert remember_instruction() == DEFAULT_REMEMBER_INSTRUCTION
 
 
@@ -112,7 +120,9 @@ def test_config_keys_pass_key_validation():
 def test_unknown_key_still_refused():
     from hermes_cli.config import _validate_config_key
 
-    assert _validate_config_key("sessions.no_such_key_xyz")[0] is False
+    # ``sessions`` is a schema-defined top-level key on main, so its sub-keys are
+    # only first-segment validated; pick a top-level key that is not open.
+    assert _validate_config_key("no_such_top_level_key_xyz")[0] is False
 
 
 # ── Rule 16: classic command line — /new remember queues the saving turn ─
@@ -223,7 +233,8 @@ def test_after_turn_hook_resets_when_saving_turn_completed():
     cli._last_turn_interrupted = False
     cli._last_turn_failed = False
 
-    cli._remember_pending = {"title": "My Session", "started": 0.0}
+    import time
+    cli._remember_pending = {"title": "My Session", "started": time.time()}
     cli._maybe_complete_remember_after_turn()
 
     assert reset_calls == ["My Session"]
@@ -256,16 +267,10 @@ def test_after_turn_hook_times_out_past_limit():
     # The mark started long before the time limit allows.
     cli._remember_pending = {"title": None, "started": 0.0}
     import hermes_cli.reset_remember as rr
-    original = rr.remember_timeout_seconds
-    try:
-        # The hook imports the function at call time; patch where it is used.
-        import hermes_cli.cli_loops_mixin  # noqa: F401
-        # Simulate an expired limit by moving the mark's start into the past
-        # beyond the configured window.
-        cli._remember_pending["started"] = -10_000.0
-        cli._maybe_complete_remember_after_turn()
-    finally:
-        pass
+    # Simulate an expired limit by moving the mark's start into the past
+    # beyond the configured window.
+    cli._remember_pending["started"] = -10_000.0
+    cli._maybe_complete_remember_after_turn()
 
     assert reset_calls == []
     assert cli._remember_pending is None
