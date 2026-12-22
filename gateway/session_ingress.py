@@ -59,14 +59,14 @@ async def admit_message(authority, event):
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
     except AuthorityRefusal as exc:
         runner = authority.runner
-        if runner is not None:
-            _src = getattr(event, "source", None)
-            if _src is not None:
-                try:
-                    runner._reset_remember_handle_admission_refusal(
-                        runner._session_key_for_source(_src))
-                except Exception:
-                    pass  # a refusal must not be masked by the mark-clear failing
+        _src = getattr(event, "source", None)
+        if runner is not None and _src is not None:
+            try:
+                runner._reset_remember_handle_admission_refusal(
+                    runner._session_key_for_source(_src))
+            except Exception:
+                logger.debug("Reset-remember mark clear failed on admission refusal",
+                             exc_info=True)  # a refusal must not be masked by the mark-clear failing
         if exc.reason == 'stale_generation' and exc.field == 'route':
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
         if exc.reason == 'invalid_params' and exc.field:

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- reset-remember: one import plus ResetRememberMixin in the GatewayRunner MRO only; the implementation lives in gateway/reset_remember.py
 """Gateway runner - entry point for messaging platform integrations.
 
 Provides ``start_gateway()`` (start all configured adapters) and ``GatewayRunner`` (lifecycle).

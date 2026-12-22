@@ -708,7 +708,7 @@ class GatewayAgentCacheMixin:
                 # protecting any successor generation installed concurrently.
                 self._drop_turn_slot(session_key, run_generation=_generation_at_interrupt)
         # Rule 9: an interrupt is an exit path for a pending reset-remember mark.
-        self._reset_remember_handle_interrupt(session_key)
+        self._reset_remember_handle_interrupt(session_key)  # ty: ignore[missing-attribute]
 
     async def _refresh_agent_cache_message_count(self, session_key: str, session_id: Optional[str]) -> None:
         """Re-baseline a cached agent's stored message_count after THIS turn — the coherence guard

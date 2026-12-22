@@ -269,9 +269,6 @@ def _busy_dispatcher_runner():
     This fixture gives those real methods a runner whose session-state machinery
     (``_session_state`` / ``_is_session_running``) is the production one, so the
     tests exercise the real busy dispatcher, not mocks of it."""
-    import gateway.run as gateway_run
-    from gateway.session_state import SessionState
-
     runner = object.__new__(gateway_run.GatewayRunner)
     runner.config = GatewayConfig()
     runner._reset_remember_pending = {}
@@ -488,7 +485,8 @@ class TestCompletionCheck:
         assert "sk1" in runner._reset_remember_pending
         assert runner._watchdog_stop_calls == 0
 
-    def test_watchdog_started_when_the_mark_is_recorded(self):
+    @pytest.mark.asyncio
+    async def test_watchdog_started_when_the_mark_is_recorded(self):
         """Recording a mark schedules its watchdog; clearing it cancels the task."""
         runner = _make_runner()
         runner._reset_remember_pending["sk1"] = {

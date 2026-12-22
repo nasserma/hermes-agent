@@ -351,14 +351,14 @@ class GatewaySessionCommandsMixin:
         path of /reset remember (master plan task 4). Takes the session key and
         title directly; ``source`` is optional (None for the completion path,
         which runs after the saving turn and may not have a live source object)."""
-        await self._hm_stop_owner_turn(session_key, arrival=arrival)
-        self._invalidate_session_run_generation(session_key, reason="session_reset")
+        await self._hm_stop_owner_turn(session_key, arrival=arrival)  # ty: ignore[missing-attribute]
+        self._invalidate_session_run_generation(session_key, reason="session_reset")  # ty: ignore[missing-attribute]
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently
         # drops all later messages. Idempotent, so the run's finally calling it again is harmless.
-        self._release_running_agent_state(session_key)
+        self._release_running_agent_state(session_key)  # ty: ignore[missing-attribute]
         # Snapshot the old entry so on_session_finalize can report the expiring session id.
-        old_entry = self.session_store._entries.get(session_key)
+        old_entry = self.session_store._entries.get(session_key)  # ty: ignore[missing-attribute]
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
         from agent.prepared_compaction import forget_for_agent, forget_saved
         from gateway.run import _cached_agent_for_hygiene
@@ -368,10 +368,10 @@ class GatewaySessionCommandsMixin:
             _sid = old_entry.session_id                    # in the owning profile's store
             await asyncio.to_thread(lambda: forget_saved(stores._persistence_for_session_id(_sid), _sid))
         await self._cleanup_old_agent_for_reset(session_key)
-        self._evict_cached_agent(session_key)
+        self._evict_cached_agent(session_key)  # ty: ignore[missing-attribute]
         # Conversation boundary: ALL conversation-scoped per-session state + security state in one
         # funnel call (see _CONVERSATION_SCOPED_STATE in gateway/run.py).
-        self._clear_conversation_scope(session_key, reason="session_reset")
+        self._clear_conversation_scope(session_key, reason="session_reset")  # ty: ignore[missing-attribute]
         # In-flight async delegations end WITH the conversation: once the id rotates their
         # completions have no live owner. Expire by durable id, routing key as legacy fallback.
         with contextlib.suppress(Exception):
@@ -383,7 +383,7 @@ class GatewaySessionCommandsMixin:
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock
         async with route_owner_lock(self, _old_sid):
-            new_entry = await self.async_session_store.reset_session(session_key)
+            new_entry = await self.async_session_store.reset_session(session_key)  # ty: ignore[missing-attribute]
             await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
             paused_count = await paused_followers(self, _old_sid)
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
@@ -391,22 +391,23 @@ class GatewaySessionCommandsMixin:
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
         # profile's model, not the base config's.
         try:
-            session_info = await asyncio.to_thread(self._reset_notice_session_info, source) if source else ""
+            session_info = await asyncio.to_thread(self._reset_notice_session_info, source) if source else ""  # ty: ignore[missing-attribute]
         except Exception:
             session_info = ""
+            logger.debug("Failed to compute the reset notice session info", exc_info=True)
         if new_entry:
             default_header = t("gateway.reset.header_default")
         else:  # no existing session: create one
-            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True) if source else None
+            new_entry = await self.async_session_store.get_or_create_session(source, force_new=True) if source else None  # ty: ignore[missing-attribute]
             default_header = t("gateway.reset.header_new")
-        header = (await asyncio.to_thread(self._telegram_topic_new_header, source) if source else None) or default_header
-        if title_arg and self.persistence is not None and new_entry:
+        header = (await asyncio.to_thread(self._telegram_topic_new_header, source) if source else None) or default_header  # ty: ignore[missing-attribute]
+        if title_arg and self.persistence is not None and new_entry:  # ty: ignore[missing-attribute]
             header = await self._reset_titled_header(header, new_entry.session_id, title_arg)
         # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
         # the fresh session instead of switching back to the old one.
-        if source and await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
+        if source and await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:  # ty: ignore[missing-attribute]
             try:
-                await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)
+                await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)  # ty: ignore[missing-attribute]
             except Exception:
                 logger.debug("Failed to rebind Telegram topic after /new", exc_info=True)
         _new_sid = new_entry.session_id if new_entry else None
@@ -417,6 +418,7 @@ class GatewaySessionCommandsMixin:
             _tip_line = t("gateway.reset.tip", tip=get_random_tip())
         except Exception:
             _tip_line = ""
+            logger.debug("Failed to compute the reset tip line", exc_info=True)
         body = f"{header}\n\n{session_info}" if session_info else header
         if paused_count:
             from gateway.session_authorities import active_authority

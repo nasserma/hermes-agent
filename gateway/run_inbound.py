@@ -1468,7 +1468,7 @@ class GatewayInboundMixin(
                     "the user must resend",
                     _quick_key, exc.session_id,
                 )
-                self._reset_remember_handle_lease_timeout(_quick_key)  # rule 9: a refused turn is an exit path
+                self._reset_remember_handle_lease_timeout(_quick_key)  # rule 9: a refused turn is an exit path  # ty: ignore[missing-attribute]
                 return t("gateway.busy.another_turn_running")
             try:
                 await self._run_post_turn_hooks(

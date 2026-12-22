@@ -39,7 +39,7 @@ def ledger_reports_undelivered(session_key: str) -> bool:
     try:
         from gateway.delivery_ledger import pending_resume_sessions
         return session_key in pending_resume_sessions()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- best-effort ledger read: an unreadable ledger reports nothing undelivered, so the notice never fires on an outage
         return False
 
 
@@ -62,7 +62,7 @@ class ResetRememberMixin:
         remember, _title = parse_remember_token(event.get_command_args() or "")
         if remember:
             return await self._reset_remember_command(event, source, _quick_key)
-        return await super()._hm_cmd_new(event, source, _quick_key)
+        return await super()._hm_cmd_new(event, source, _quick_key)  # ty: ignore[missing-attribute]
 
     async def _reset_remember_command(self, event, source, _quick_key):
         """/reset remember on a chat platform: acknowledge, mark, inject the
@@ -87,7 +87,7 @@ class ResetRememberMixin:
         # Rule 13: confirmation comes first, before any interrupt or fence; one
         # confirmation covers the turn and the reset. Cancel leaves the running
         # turn and queued input untouched.
-        return await self._maybe_confirm_destructive_slash(
+        return await self._maybe_confirm_destructive_slash(  # ty: ignore[missing-attribute]
             event=event, command="new", title="/new",
             detail=t("gateway.confirm.detail_new"),
             execute=self._reset_remember_confirm_execute(event, source, _quick_key),
@@ -109,16 +109,16 @@ class ResetRememberMixin:
             "title": title or None, "started": time.time(), "turn_id": None,
         }
         self._reset_remember_start_watchdog(session_key)  # rule 5: the limit is enforced while the turn runs
-        await self._send_command_ack(source, t("gateway.reset.remember_queued"), "new")
-        adapter = self._delivery_adapter_for(source)
+        await self._send_command_ack(source, t("gateway.reset.remember_queued"), "new")  # ty: ignore[missing-attribute]
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
         # Inject the saving turn through the synthetic-prompt path the goal and
         # heartbeat prompts use (master plan task 3), so admission, the internal
         # flag and channel-pin behaviour match the established path. The marker
         # rides on the event's metadata; completion matches by it (rule 7).
-        inject = self._synthetic_prompt_event(source, remember_instruction(), internal=True)
+        inject = self._synthetic_prompt_event(source, remember_instruction(), internal=True)  # ty: ignore[missing-attribute]
         inject.metadata = dict(getattr(inject, "metadata", None) or {})
         inject.metadata[REMEMBER_EVENT_METADATA] = True
-        self._enqueue_fifo(_quick_key, inject, adapter)
+        self._enqueue_fifo(_quick_key, inject, adapter)  # ty: ignore[missing-attribute]
         return None  # the ack was sent; the saving turn's reply carries the report
 
     def _reset_remember_confirm_execute(self, event, source, _quick_key):
@@ -134,8 +134,8 @@ class ResetRememberMixin:
         """Whether the session has a running agent turn (the busy path's own
         view; the dispatcher's guard is the authority for the plain command)."""
         try:
-            return bool(self._is_session_running(_quick_key))
-        except Exception:
+            return bool(self._is_session_running(_quick_key))  # ty: ignore[missing-attribute]
+        except Exception:  # health: allow BLE001 -- busy probe is best-effort: any failure reads as not busy; the dispatcher's guard is the authority
             return False
 
     async def _hm_busy_slash_or_photo(self, event, source, _quick_key):
@@ -159,7 +159,7 @@ class ResetRememberMixin:
                 # Rule 9: /stop clears the mark on that exit path itself.
                 self._reset_remember_pending.pop(_quick_key, None)
                 self._reset_remember_clear_watchdog(_quick_key)
-        return await super()._hm_busy_slash_or_photo(event, source, _quick_key)
+        return await super()._hm_busy_slash_or_photo(event, source, _quick_key)  # ty: ignore[missing-attribute]
 
     async def _handle_active_session_busy_message(self, event, session_key):
         """Rule 12: each message sent while a saving turn is pending gets an
@@ -167,11 +167,11 @@ class ResetRememberMixin:
         after the reset. It is not run; the reset body discards queued messages
         without a reply, so each one is acknowledged here instead."""
         if self._reset_remember_pending.get(session_key) is not None:
-            adapter = self._delivery_adapter_for(event.source)
+            adapter = self._delivery_adapter_for(event.source)  # ty: ignore[missing-attribute]
             if adapter is not None:
-                await self._send_busy_reply(event, adapter, t("gateway.reset.remember_during_saving"))
+                await self._send_busy_reply(event, adapter, t("gateway.reset.remember_during_saving"))  # ty: ignore[missing-attribute]
             return True
-        return await super()._handle_active_session_busy_message(event, session_key)
+        return await super()._handle_active_session_busy_message(event, session_key)  # ty: ignore[missing-attribute]
 
     async def _busy_new_command(self, event, quick_key, source):
         """The busy-path /new entry: ``/reset remember`` while the session is
@@ -185,7 +185,7 @@ class ResetRememberMixin:
             # Plain reset drops any pending mark (rule 11) and behaves as today.
             self._reset_remember_pending.pop(quick_key, None)
             self._reset_remember_clear_watchdog(quick_key)
-            return await super()._busy_new_command(event, quick_key, source)
+            return await super()._busy_new_command(event, quick_key, source)  # ty: ignore[missing-attribute]
         if self._reset_remember_pending.get(quick_key) is not None:
             return t("gateway.reset.remember_already_running")
         return t("gateway.reset.remember_busy")
@@ -204,13 +204,13 @@ class ResetRememberMixin:
         meta = getattr(event, "metadata", None) or {}
         if not meta.get(REMEMBER_EVENT_METADATA):
             return None
-        session_key = self._session_key_for_source(source) if source is not None else None
+        session_key = self._session_key_for_source(source) if source is not None else None  # ty: ignore[missing-attribute]
         mark = self._reset_remember_pending.pop(session_key, None) if session_key else None
         if session_key:
             self._reset_remember_clear_watchdog(session_key)
         if mark is None:
             return None
-        failed = self._turn_failed() or self._turn_interrupted()
+        failed = self._turn_failed() or self._turn_interrupted()  # ty: ignore[missing-attribute]
         if failed:
             return t("gateway.reset.remember_not_finished")
         limit = self._reset_remember_timeout_seconds()
@@ -237,12 +237,12 @@ class ResetRememberMixin:
             result = await self._reset_remember_perform_reset(session_key, title) if session_key else None
             if undelivered:
                 try:
-                    await self._send_command_ack(source, t("gateway.reset.remember_undelivered_report"), "new")
-                except Exception:
+                    await self._send_command_ack(source, t("gateway.reset.remember_undelivered_report"), "new")  # ty: ignore[missing-attribute]
+                except Exception:  # health: allow BLE001 S110 -- best-effort notice after the reset already ran (rule 8); a send failure must not mask the reset
                     pass  # the notice is best-effort; the reset already ran (rule 8)
             return result
 
-        adapter = self._delivery_adapter_for(source) if source is not None else None
+        adapter = self._delivery_adapter_for(source) if source is not None else None  # ty: ignore[missing-attribute]
         if adapter is not None and hasattr(adapter, "register_post_delivery_callback"):
             generation = None
             active = getattr(adapter, "_active_sessions", {}) or {}
@@ -252,11 +252,13 @@ class ResetRememberMixin:
             try:
                 adapter.register_post_delivery_callback(session_key, _reset_after_delivery, generation=generation)
                 return
-            except Exception:
+            except Exception:  # health: allow BLE001 S110 -- the adapter has no usable callback slot; fall through to the inline path, the report still precedes the reset
                 pass  # fall through to the inline path; the report still precedes the reset
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(_reset_after_delivery())
+            task = loop.create_task(_reset_after_delivery())
+            self._reset_remember_fallback_tasks.add(task)
+            task.add_done_callback(self._reset_remember_fallback_tasks.discard)
         except RuntimeError:
             asyncio.run(_reset_after_delivery())
 
@@ -266,7 +268,7 @@ class ResetRememberMixin:
         through the session key and title rather than a command event (master
         plan task 4). ``source`` is None: the completion path runs after the
         saving turn and the hooks resolve the chat from the session key."""
-        return await self._reset_session(None, session_key, title or "")
+        return await self._reset_session(None, session_key, title or "")  # ty: ignore[missing-attribute]
 
     # ── Abort paths (rule 9) ──────────────────────────────────────────────
 
@@ -277,8 +279,8 @@ class ResetRememberMixin:
         event happened to arrive."""
         reply = self._reset_remember_check_completion(event, source)
         if reply:
-            await self._send_command_ack(source, reply, "new")
-        return await super()._run_post_turn_hooks(
+            await self._send_command_ack(source, reply, "new")  # ty: ignore[missing-attribute]
+        return await super()._run_post_turn_hooks(  # ty: ignore[missing-attribute]
             agent_result=agent_result, source=source, is_internal=is_internal,
             event=event, stop_epoch=stop_epoch,
         )
@@ -320,6 +322,7 @@ class ResetRememberMixin:
     # task is created when the mark is recorded and cancelled when the mark is
     # settled; it never outlives its mark.
     _reset_remember_watchdog_tasks: dict = {}
+    _reset_remember_fallback_tasks: set = set()
     _watchdog_stop_calls: int = 0
 
     def _reset_remember_start_watchdog(self, session_key: str) -> None:
@@ -338,7 +341,7 @@ class ResetRememberMixin:
             await self._reset_remember_watchdog_tick(session_key)
 
         try:
-            task = asyncio.get_event_loop().create_task(_watchdog())
+            task = asyncio.get_running_loop().create_task(_watchdog())
         except RuntimeError:
             return  # no running loop (partial construction in tests): the tick is still drivable
         self._reset_remember_watchdog_tasks[session_key] = task
@@ -358,12 +361,12 @@ class ResetRememberMixin:
         self._reset_remember_pending.pop(session_key, None)
         self._reset_remember_clear_watchdog(session_key)
         try:
-            self._interrupt_running_turn(
+            self._interrupt_running_turn(  # ty: ignore[missing-attribute]
                 session_key,
                 interrupt_reason="reset-remember time limit",
                 invalidation_reason="reset_remember_timeout",
             )
-        except Exception:
+        except Exception:  # health: allow BLE001 S110 -- rule 9: a stop failure must not mask the mark clear
             pass  # a stop failure must not mask the mark clear (rule 9)
 
     def _reset_remember_clear_watchdog(self, session_key: str) -> None:
