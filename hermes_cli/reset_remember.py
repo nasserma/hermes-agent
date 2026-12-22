@@ -67,7 +67,7 @@ def _sessions_section() -> dict:
         cfg = load_config() or {}
         section = cfg.get("sessions")
         return section if isinstance(section, dict) else {}
-    except Exception:
+    except Exception:  # health: allow BLE001 -- best-effort config read: an unreadable profile config falls back to the built-in default
         return {}
 
 

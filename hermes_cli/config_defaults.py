@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- reset-remember: two new documented keys (sessions.remember_prompt, sessions.remember_timeout_minutes) only; the implementation lives in hermes_cli/reset_remember.py
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing

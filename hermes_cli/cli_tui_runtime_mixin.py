@@ -242,7 +242,7 @@ class CLITuiRuntimeMixin:
             (lambda: self._maybe_continue_goal_after_turn(user_message=user_message, verify_at=verify_at),
              "goal continuation"),
             (self._maybe_complete_loop_tick_after_turn, "loop completion"),
-            (self._maybe_complete_remember_after_turn, "reset remember"),
+            (self._maybe_complete_remember_after_turn, "reset remember"),  # ty: ignore[missing-attribute]  # CLILoopsMixin supplies the hook
         ):
             try:
                 hook()

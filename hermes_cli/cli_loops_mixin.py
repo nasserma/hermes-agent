@@ -313,7 +313,7 @@ class CLILoopsMixin:
         if getattr(self, "_remember_pending", None) is not None:
             _cprint(f"  {_DIM}{t('cli.session.remember_already_running')}{_RST}")
             return True
-        if self._confirm_destructive_slash(
+        if self._confirm_destructive_slash(  # ty: ignore[missing-attribute]
             "new",
             "This starts a fresh session after a saving pass.\n"
             "The current conversation history will be discarded.",
@@ -321,7 +321,7 @@ class CLILoopsMixin:
         ) is None:
             return True  # confirmation cancelled — command handled, keep REPL alive
         self._remember_pending = {"title": title, "started": time.time()}
-        self._pending_input.put(AutomaticPrompt(remember_instruction()))
+        self._pending_input.put(AutomaticPrompt(remember_instruction()))  # ty: ignore[missing-attribute]  # CLILoopsMixin host supplies the queue
         _cprint(f"  {_DIM}{t('cli.session.remember_queued')}{_RST}")
         return True
 
@@ -346,7 +346,7 @@ class CLILoopsMixin:
         if time.time() > deadline:
             _cprint(f"  {_DIM}{t('cli.session.remember_timed_out')}{_RST}")
             return
-        self.new_session(title=mark.get("title"))
+        self.new_session(title=mark.get("title"))  # ty: ignore[missing-attribute]  # HermesCLI host supplies new_session
 
     def _record_model_friction(self, signal: str, turns: int = 1) -> None:
         # The TUI slash worker's shadow CLI has no metrics surface: tui_gateway counts what it executes.
